@@ -46,6 +46,24 @@ CREATE TABLE IF NOT EXISTS findings (
     last_seen REAL NOT NULL,
     PRIMARY KEY (pid, started, type)
 );
+CREATE TABLE IF NOT EXISTS actions (
+    id INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    pid INTEGER NOT NULL,
+    started REAL NOT NULL,
+    type TEXT NOT NULL,
+    method TEXT,
+    result TEXT
+);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY,
+    at REAL NOT NULL,
+    pid INTEGER NOT NULL,
+    started REAL NOT NULL,
+    private_bytes INTEGER,
+    verdict TEXT,
+    UNIQUE (pid, started)
+);
 """
 
 
@@ -116,6 +134,47 @@ class Store:
         )
         names = ("at", "private_bytes", "cpu_seconds", "vram_bytes")
         return [dict(zip(names, row)) for row in rows]
+
+    def samples_of(self, pid: int, since: float) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT at, cpu_seconds FROM samples WHERE pid = ? AND at >= ?"
+            " AND started = (SELECT MAX(started) FROM samples WHERE pid = ?) ORDER BY at",
+            (pid, since, pid),
+        )
+        return [{"at": at, "cpu_seconds": cpu} for at, cpu in rows]
+
+    def begin_action(self, pid: int, started: float, kind: str) -> int:
+        """종료를 시도하기 전에 먼저 적어, 중간에 멈춰도 흔적이 남게 한다."""
+        with self.db:
+            return self.db.execute(
+                "INSERT INTO actions (at, pid, started, type) VALUES (?, ?, ?, ?)",
+                (time.time(), pid, started, kind),
+            ).lastrowid
+
+    def finish_action(self, action: int, method: str, result: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE actions SET method = ?, result = ? WHERE id = ?", (method, result, action))
+
+    def is_audited(self, pid: int, started: float) -> bool:
+        row = self.db.execute("SELECT 1 FROM audit WHERE pid = ? AND started = ?", (pid, started))
+        return row.fetchone() is not None
+
+    def add_audit(self, pid: int, started: float, private: int, at: float) -> None:
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO audit (at, pid, started, private_bytes) VALUES (?, ?, ?, ?)",
+                (at, pid, started, private),
+            )
+
+    def mark_audit(self, audit_id: int, verdict: str) -> bool:
+        with self.db:
+            cur = self.db.execute("UPDATE audit SET verdict = ? WHERE id = ?", (verdict, audit_id))
+        return cur.rowcount == 1
+
+    def audits(self) -> list[tuple]:
+        return self.db.execute(
+            "SELECT id, at, pid, started, private_bytes, verdict FROM audit ORDER BY at"
+        ).fetchall()
 
     def set_findings(self, rows, now: float) -> None:
         """(pid, started, type, private_bytes). 더는 해당하지 않는 항목은 지운다."""

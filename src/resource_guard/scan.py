@@ -26,7 +26,8 @@ def classify_kernel(
 ) -> tuple[str, list[str]]:
     """커널 하나의 판정과 이유. status: normal, idle, orphan, review."""
     if in_server:
-        if server_state == "idle" and idle_min is not None and idle_min >= IDLE_MINUTES:
+        # 한 번도 접속하지 않은 커널은 서버가 계속 starting으로 보고한다.
+        if server_state in ("idle", "starting") and idle_min is not None and idle_min >= IDLE_MINUTES:
             return "idle", [f"서버가 관리 중이며 {idle_min:.0f}분간 실행 없음"]
         return "normal", ["실행 중인 Jupyter 서버가 관리함"]
     if has_parent:

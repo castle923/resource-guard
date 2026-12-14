@@ -9,8 +9,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import gpu
-from .processes import Proc, is_alive, snapshot, tree
+from . import audit, gpu, jupyter
+from .processes import Proc, is_alive, parent_of, snapshot, total, tree
 from .scan import inspect_kernels
 from .store import Store
 
@@ -19,7 +19,7 @@ GRACE = 120.0
 SAMPLE_MIN_BYTES = 100 * 1024**2
 LEFTOVER_MIN_BYTES = 20 * 1024**2
 # 콘솔을 유지하는 Windows 보조 프로세스
-_HELPERS = {"conhost.exe", "openconsole.exe"}
+HELPERS = {"conhost.exe", "openconsole.exe"}
 
 
 class Lock:
@@ -99,7 +99,7 @@ def session_processes(procs: dict[int, Proc], live) -> list[tuple]:
     for root, session in roots.items():
         members = tree(root, procs)
         for pid in members[1:]:
-            if pid in roots or pid in own or procs[pid].name.lower() in _HELPERS:
+            if pid in roots or pid in own or procs[pid].name.lower() in HELPERS:
                 continue
             if pid not in nearest or len(members) < nearest[pid][0]:
                 nearest[pid] = (len(members), session)
@@ -110,7 +110,7 @@ def session_processes(procs: dict[int, Proc], live) -> list[tuple]:
 
 
 def leftovers(store: Store, procs: dict[int, Proc], live) -> list[tuple[int, float]]:
-    """띄운 Claude Code가 끝났는데 남아 있는 프로세스."""
+    """띄운 Claude Code가 끝났는데 남아 있는 프로세스. 부모도 남아 있으면 부모만 낸다."""
     in_live = {p for _, root, _ in live for p in tree(root, procs)}
     out, gone = [], []
     for pid, started, claude_pid, claude_started in store.ledger():
@@ -119,10 +119,21 @@ def leftovers(store: Store, procs: dict[int, Proc], live) -> list[tuple[int, flo
         elif pid not in in_live and not is_alive(claude_pid, claude_started):
             out.append((pid, started))
     store.forget_processes(gone)
-    return out
+    pids = {pid for pid, _ in out}
+
+    def has_listed_ancestor(pid: int) -> bool:
+        seen, parent = {pid}, parent_of(procs[pid], procs)
+        while parent is not None and parent.pid not in seen:
+            if parent.pid in pids:
+                return True
+            seen.add(parent.pid)
+            parent = parent_of(parent, procs)
+        return False
+
+    return [row for row in out if not has_listed_ancestor(row[0])]
 
 
-def sample_once(store: Store, live) -> None:
+def sample_once(store: Store, live, record: bool = True) -> None:
     procs = snapshot(0)
     vram = gpu.process_memory()
     now = time.time()
@@ -137,7 +148,7 @@ def sample_once(store: Store, live) -> None:
         if k["status"] in ("orphan", "idle")
     ]
     for pid, started in leftovers(store, procs, live):
-        size = procs[pid].private
+        size = total(procs[p].private for p in tree(pid, procs))[0]
         if pid not in kernel_pids and size is not None and size >= LEFTOVER_MIN_BYTES:
             found.append((pid, started, "leftover", size))
     store.set_findings(found, now)
@@ -148,6 +159,9 @@ def sample_once(store: Store, live) -> None:
         for p in procs.values()
         if p.private is not None and (p.private >= SAMPLE_MIN_BYTES or p.pid in watched)
     )
+    if record and any(k["status"] == "orphan" for k in kernels):
+        ended = {(pid, started) for pid, started, cp, cs in store.ledger() if not is_alive(cp, cs)}
+        audit.record(store, kernels, {k.root: k.connection_file for k in jupyter.find_kernels(procs)}, ended)
 
 
 def run(data: Path, interval: float = INTERVAL, grace: float = GRACE) -> int:
@@ -167,7 +181,7 @@ def run(data: Path, interval: float = INTERVAL, grace: float = GRACE) -> int:
                     last_live = begin
                 elif begin - last_live >= grace:
                     return 0
-                sample_once(store, live)
+                sample_once(store, live, record=_recording(data))
                 if rounds % 120 == 0:
                     store.prune()
             except Exception:
@@ -176,6 +190,15 @@ def run(data: Path, interval: float = INTERVAL, grace: float = GRACE) -> int:
                     return 1
             rounds += 1
             time.sleep(max(0.1, interval - (time.monotonic() - begin)))
+
+
+def _recording(data: Path) -> bool:
+    from .cleaner import load_config  # 정리기가 샘플러를 쓰므로 순환을 피해 여기서 부른다
+
+    try:
+        return load_config(data)["auto_clean"] == "record"
+    except (OSError, ValueError):
+        return False
 
 
 def _log(data: Path) -> None:

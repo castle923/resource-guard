@@ -92,6 +92,7 @@ BASE = dict(
         ({"servers_complete": False}, "review"),
         ({"in_server": True, "server_state": "idle", "idle_min": 61}, "idle"),
         ({"in_server": True, "server_state": "idle", "idle_min": 59}, "normal"),
+        ({"in_server": True, "server_state": "starting", "idle_min": 61}, "idle"),
         ({"in_server": True, "server_state": "busy", "idle_min": 600}, "normal"),
     ],
 )

@@ -92,29 +92,58 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
-def server_kernels(procs: dict[int, Proc], directory: Path | None = None) -> tuple[dict[str, dict], bool]:
-    """살아 있는 서버가 관리하는 커널과 '모든 서버를 확인했는가'."""
-    kernels: dict[str, dict] = {}
-    complete = True
+def _request(info: dict, path: str, method: str = "GET"):
+    """이 PC의 서버에만 요청한다."""
+    url = info["url"]
+    if urlparse(url).hostname not in _LOCAL_HOSTS:
+        raise ValueError("이 PC의 서버가 아님")
+    req = urllib.request.Request(url.rstrip("/") + path, method=method)
+    if info.get("token"):
+        req.add_header("Authorization", f"token {info['token']}")
+    return _OPENER.open(req, timeout=2 if method == "GET" else 10)
+
+
+def _live_servers(procs: dict[int, Proc], directory: Path | None = None):
+    """살아 있는 서버의 정보. 읽지 못한 파일은 None."""
     directory = directory or runtime_dir()
     for path in [*directory.glob("jpserver-*.json"), *directory.glob("nbserver-*.json")]:
         try:
             info = json.loads(path.read_text(encoding="utf-8"))
-            if info.get("pid") not in procs:
-                continue  # 이미 죽은 서버가 남긴 파일
-            url = info["url"]
-            if urlparse(url).hostname not in _LOCAL_HOSTS:
-                complete = False
-                continue
-            req = urllib.request.Request(url.rstrip("/") + "/api/kernels")
-            if info.get("token"):
-                req.add_header("Authorization", f"token {info['token']}")
-            with _OPENER.open(req, timeout=2) as res:
+        except (OSError, ValueError):
+            yield None
+            continue
+        if info.get("pid") in procs:  # 죽은 서버가 남긴 파일은 건너뛴다
+            yield info
+
+
+def server_kernels(procs: dict[int, Proc], directory: Path | None = None) -> tuple[dict[str, dict], bool]:
+    """살아 있는 서버가 관리하는 커널과 '모든 서버를 확인했는가'."""
+    kernels: dict[str, dict] = {}
+    complete = True
+    for info in _live_servers(procs, directory):
+        try:
+            with _request(info, "/api/kernels") as res:
                 for k in json.load(res):
                     kernels[k["id"]] = k
         except Exception:
             complete = False
     return kernels, complete
+
+
+def delete_kernel(kernel_id: str, procs: dict[int, Proc], directory: Path | None = None) -> bool:
+    """커널을 관리하는 서버에 종료를 요청한다."""
+    if not re.fullmatch(r"[\w-]+", kernel_id or ""):
+        return False
+    for info in _live_servers(procs, directory):
+        try:
+            with _request(info, "/api/kernels") as res:
+                if kernel_id not in {k["id"] for k in json.load(res)}:
+                    continue
+            with _request(info, f"/api/kernels/{kernel_id}", "DELETE"):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def idle_minutes(last_activity: str | None, now: datetime) -> float | None:
