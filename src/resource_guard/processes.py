@@ -1,0 +1,145 @@
+"""프로세스 조회. 읽지 못한 값은 0이 아니라 None(알 수 없음)으로 둔다."""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass, field
+
+import psutil
+
+# 시작 시각 비교 허용 오차(초). 부모와 자식이 거의 동시에 생기는 경우를 위한 것이다.
+START_TOLERANCE = 0.05
+
+
+@dataclass
+class Proc:
+    pid: int
+    ppid: int
+    started: float
+    name: str
+    cmdline: list[str] | None
+    private: int | None
+    cpu_seconds: float | None
+    cpu_percent: float | None = None  # 논리 코어 1개 = 100
+    children: list[int] = field(default_factory=list)
+
+
+def _private_bytes(p: psutil.Process) -> int | None:
+    try:
+        mem = p.memory_info()
+        if hasattr(mem, "private"):  # Windows
+            return mem.private
+        return p.memory_full_info().uss
+    except (psutil.Error, OSError):
+        return None
+
+
+def _cpu_seconds(p: psutil.Process) -> float | None:
+    try:
+        t = p.cpu_times()
+        return t.user + t.system
+    except (psutil.Error, OSError):
+        return None
+
+
+def snapshot(interval: float = 1.0) -> dict[int, Proc]:
+    """전체 프로세스를 조회하고 interval 동안의 평균 CPU를 구한다."""
+    procs: dict[int, Proc] = {}
+    handles: dict[int, tuple[psutil.Process, float]] = {}
+    for p in psutil.process_iter():
+        try:
+            with p.oneshot():
+                pid, ppid, started, name = p.pid, p.ppid(), p.create_time(), p.name()
+                try:
+                    cmdline = p.cmdline()
+                except (psutil.Error, OSError):
+                    cmdline = None
+                cpu = _cpu_seconds(p)
+                now = time.perf_counter()
+                procs[pid] = Proc(pid, ppid, started, name, cmdline, _private_bytes(p), cpu)
+                handles[pid] = (p, now)
+        except (psutil.Error, OSError):
+            continue
+
+    if interval > 0:
+        time.sleep(interval)
+        for pid, (p, t0) in handles.items():
+            proc = procs[pid]
+            # psutil은 종료된 프로세스의 값을 주지 않으며, 재사용된 PID는 시작 시각으로 거른다.
+            try:
+                if proc.cpu_seconds is None or psutil.Process(pid).create_time() != proc.started:
+                    continue
+            except (psutil.Error, OSError):
+                continue
+            after = _cpu_seconds(p)
+            elapsed = time.perf_counter() - t0
+            if after is not None and elapsed > 0:
+                proc.cpu_percent = max(0.0, (after - proc.cpu_seconds) / elapsed * 100)
+
+    link_children(procs)
+    return procs
+
+
+def parent_of(proc: Proc, procs: dict[int, Proc]) -> Proc | None:
+    """살아 있는 진짜 부모. PID가 재사용된 경우는 부모로 보지 않는다."""
+    parent = procs.get(proc.ppid)
+    if parent is None or parent.pid == proc.pid:
+        return None
+    if parent.started > proc.started + START_TOLERANCE:
+        return None
+    return parent
+
+
+def link_children(procs: dict[int, Proc]) -> None:
+    for proc in procs.values():
+        proc.children = []
+    for proc in procs.values():
+        parent = parent_of(proc, procs)
+        if parent is not None:
+            parent.children.append(proc.pid)
+
+
+def tree(pid: int, procs: dict[int, Proc]) -> list[int]:
+    """pid와 모든 자손."""
+    seen: list[int] = []
+    stack = [pid]
+    while stack:
+        cur = stack.pop()
+        if cur in seen or cur not in procs:
+            continue
+        seen.append(cur)
+        stack.extend(procs[cur].children)
+    return seen
+
+
+def total(values) -> tuple[float | None, bool]:
+    """합계와 '빠진 값이 없는가'. 값이 하나도 없으면 None."""
+    values = list(values)
+    known = [v for v in values if v is not None]
+    return (sum(known) if known else None), len(known) == len(values)
+
+
+_SECRET_NAME = r"[\w.-]*(?:token|password|passwd|secret|api[-_]?key|access[-_]?key|credential)[\w.-]*"
+_SECRET_PAIR = re.compile(rf"(?i)({_SECRET_NAME}\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s&\"']+)")
+_SECRET_FLAG = re.compile(rf"(?i)^-{{1,2}}{_SECRET_NAME}$")
+_SECRET_VALUE = re.compile(r"\b(?:gh[pousr]_|github_pat_|hf_|sk-|xox[abpr]-|AKIA)[\w-]{8,}")
+_URL_AUTH = re.compile(r"(?i)(\w+://)[^/\s@]+@")
+
+
+def redact(cmdline: list[str] | None, limit: int = 200) -> str | None:
+    """명령줄에서 비밀값으로 보이는 부분을 가린다."""
+    if cmdline is None:
+        return None
+    out, hide_next = [], False
+    for arg in cmdline:
+        if hide_next:
+            out.append("***")
+            hide_next = False
+            continue
+        hide_next = bool(_SECRET_FLAG.match(arg))
+        arg = _SECRET_PAIR.sub(r"\1***", arg)
+        arg = _URL_AUTH.sub(r"\1***@", arg)
+        out.append(_SECRET_VALUE.sub("***", arg))
+    text = " ".join(out)
+    return text if len(text) <= limit else text[: limit - 1] + "…"

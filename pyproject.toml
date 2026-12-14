@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "resource-guard"
+version = "0.1.0"
+description = "CPU, 메모리, GPU 사용량과 고아 커널을 조회하는 읽기 전용 도구"
+requires-python = ">=3.10"
+dependencies = ["psutil>=5.9", "nvidia-ml-py>=12"]
+
+[project.optional-dependencies]
+# 부모 없는 커널이 계산 중인지 확인할 때 필요하다. 없으면 "알 수 없음"으로 처리한다.
+kernel = ["jupyter_client>=8"]
+dev = ["pytest", "jupyter_client>=8", "ipykernel", "jupyter_server"]
+
+[project.scripts]
+resource-guard = "resource_guard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
