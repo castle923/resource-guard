@@ -9,13 +9,14 @@ import time
 import traceback
 from pathlib import Path
 
-from . import audit, gpu, jupyter
+from . import audit, gpu, jupyter, leaks
 from .processes import Proc, is_alive, parent_of, snapshot, total, tree
 from .scan import inspect_kernels
 from .store import Store
 
 INTERVAL = 30.0
 GRACE = 120.0
+LEAK_EVERY = 10  # 누수 판정은 측정 10번마다 한 번
 SAMPLE_MIN_BYTES = 100 * 1024**2
 LEFTOVER_MIN_BYTES = 20 * 1024**2
 # 콘솔을 유지하는 Windows 보조 프로세스
@@ -133,7 +134,7 @@ def leftovers(store: Store, procs: dict[int, Proc], live) -> list[tuple[int, flo
     return [row for row in out if not has_listed_ancestor(row[0])]
 
 
-def sample_once(store: Store, live, record: bool = True) -> None:
+def sample_once(store: Store, live, record: bool = True, check_leaks: bool = False) -> None:
     procs = snapshot(0)
     vram = gpu.process_memory()
     now = time.time()
@@ -151,6 +152,13 @@ def sample_once(store: Store, live, record: bool = True) -> None:
         size = total(procs[p].private for p in tree(pid, procs))[0]
         if pid not in kernel_pids and size is not None and size >= LEFTOVER_MIN_BYTES:
             found.append((pid, started, "leftover", size))
+    if check_leaks:
+        suspects = [(x["pid"], x["started"], x["kind"]) for x in leaks.find(store, procs)]
+    else:  # 판정하지 않는 회차에는 이전 결과를 유지한다
+        suspects = [f[:3] for f in store.findings() if f[2] in ("leak", "vram_leak")]
+    for pid, started, kind in suspects:
+        if pid in procs and procs[pid].started == started:
+            found.append((pid, started, kind, procs[pid].private))
     store.set_findings(found, now)
 
     watched = {row[0] for row in launched} | kernel_pids
@@ -181,7 +189,7 @@ def run(data: Path, interval: float = INTERVAL, grace: float = GRACE) -> int:
                     last_live = begin
                 elif begin - last_live >= grace:
                     return 0
-                sample_once(store, live, record=_recording(data))
+                sample_once(store, live, _recording(data), check_leaks=rounds % LEAK_EVERY == 0)
                 if rounds % 120 == 0:
                     store.prune()
             except Exception:

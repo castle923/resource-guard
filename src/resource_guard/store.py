@@ -135,6 +135,17 @@ class Store:
         names = ("at", "private_bytes", "cpu_seconds", "vram_bytes")
         return [dict(zip(names, row)) for row in rows]
 
+    def sampled_processes(self, since: float) -> list[tuple[int, float]]:
+        return self.db.execute("SELECT DISTINCT pid, started FROM samples WHERE at >= ?", (since,)).fetchall()
+
+    def usage_points(self, pid: int, started: float, since: float) -> list[tuple]:
+        """(시각, 메모리, VRAM)."""
+        return self.db.execute(
+            "SELECT at, private_bytes, gpu_bytes FROM samples"
+            " WHERE pid = ? AND started = ? AND at >= ? ORDER BY at",
+            (pid, started, since),
+        ).fetchall()
+
     def samples_of(self, pid: int, since: float) -> list[dict]:
         rows = self.db.execute(
             "SELECT at, cpu_seconds FROM samples WHERE pid = ? AND at >= ?"

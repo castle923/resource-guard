@@ -122,6 +122,22 @@ def render_candidates(items: list[dict]) -> str:
     return "\n".join(out)
 
 
+def render_leaks(items: list[dict], procs) -> str:
+    from .processes import redact
+
+    if not items:
+        return "누수가 의심되는 프로세스가 없습니다. 시작 후 25~30분이 지나야 판정할 수 있습니다."
+    out = [f"누수 의심 {len(items)}건. 계속 늘었다는 뜻이며 누수로 확인된 것은 아닙니다."]
+    for x in items:
+        t, what = x["trend"], "VRAM" if x["kind"] == "vram_leak" else "메모리"
+        out.append(f"  PID {x['pid']}  {x['name']}  |  {what} {size(t.start)} → {size(t.start + t.gain)}")
+        out.append(
+            f"      시간당 {size(t.slope * 3600)} 증가 (95% 구간 {size(t.low * 3600)} ~ {size(t.high * 3600)})"
+        )
+        out.append(f"      명령: {redact(procs[x['pid']].cmdline) or '알 수 없음'}")
+    return "\n".join(out)
+
+
 def render_audit(rows: list[tuple]) -> str:
     from .audit import error_bound
 
@@ -159,6 +175,8 @@ def main(argv: list[str] | None = None, script: Path | None = None) -> int:
     p = sub.add_parser("audit", help="자동 종료했을 대상의 기록과 검토")
     p.add_argument("--mark", type=int, metavar="번호")
     p.add_argument("--verdict", choices=["ok", "wrong"])
+    p = sub.add_parser("leaks", help="메모리가 계속 느는 프로세스 (읽기 전용)")
+    p.add_argument("--all", action="store_true", help="브라우저 등 모든 프로그램 포함")
     p = sub.add_parser("sampler", help="(내부용) 샘플러 실행")
     p.add_argument("--interval", type=float, default=30.0)
     p.add_argument("--grace", type=float, default=120.0)
@@ -210,6 +228,15 @@ def main(argv: list[str] | None = None, script: Path | None = None) -> int:
         for r in results:
             print(f"{r['code']}: {r['result']}")
         return 0 if all(r["ok"] for r in results) else 1
+    if args.command == "leaks":
+        from . import leaks
+        from .processes import snapshot
+        from .store import Store
+
+        procs = snapshot(0)
+        with Store(args.data) as store:
+            print(render_leaks(leaks.find(store, procs, everything=args.all), procs))
+        return 0
     if args.command == "audit":
         from .store import Store
 

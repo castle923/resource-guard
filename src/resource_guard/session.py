@@ -13,7 +13,8 @@ from .processes import is_alive, snapshot
 from .scan import inspect_kernels
 from .store import Store
 
-LABELS = {"orphan": "고아 커널", "idle": "오래 쉰 커널", "leftover": "이전 세션이 남긴 프로세스"}
+LABELS = {"orphan": "고아 커널", "idle": "오래 쉰 커널", "leftover": "이전 세션이 남긴 프로세스",
+          "leak": "메모리가 계속 느는 프로세스", "vram_leak": "VRAM이 계속 느는 프로세스"}
 
 
 def claude_process() -> psutil.Process | None:
@@ -46,7 +47,8 @@ def summarize(found: list[tuple[int, float, str, int | None]]) -> str:
         parts.append(f"{label} {len(items)}개 (PID {pids}, 메모리 {size:.0f}MB)")
     if not parts:
         return ""
-    return "[Resource Guard] " + " / ".join(parts) + ". 자세한 확인: /resource-guard:check"
+    guide = "/resource-guard:leak" if all(f[2].endswith("leak") for f in found) else "/resource-guard:check"
+    return "[Resource Guard] " + " / ".join(parts) + f". 자세한 확인: {guide}"
 
 
 def start(payload: dict, data: Path, script: Path) -> str:
@@ -70,6 +72,6 @@ def start(payload: dict, data: Path, script: Path) -> str:
         known = {f[0] for f in found}
         found += [
             f for f in store.findings()
-            if f[2] == "leftover" and f[0] not in known and is_alive(f[0], f[1])
+            if f[2] in ("leftover", "leak", "vram_leak") and f[0] not in known and is_alive(f[0], f[1])
         ]
     return summarize(found)
