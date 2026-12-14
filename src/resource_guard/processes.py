@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import psutil
@@ -43,14 +44,30 @@ def _cpu_seconds(p: psutil.Process) -> float | None:
         return None
 
 
-def snapshot(interval: float = 1.0) -> dict[int, Proc]:
-    """전체 프로세스를 조회하고 interval 동안의 평균 CPU를 구한다."""
+def _parent_pids() -> dict[int, int]:
+    """모든 프로세스의 부모 PID. 하나씩 물으면 Windows에서 1초 넘게 걸린다."""
+    try:
+        return psutil._ppid_map()  # 비공개 함수라 없어지면 하나씩 묻는 방식으로 돌아간다
+    except Exception:
+        return {}
+
+
+def snapshot(interval: float = 1.0, detail: Callable[[str], bool] | None = None) -> dict[int, Proc]:
+    """전체 프로세스를 조회하고 interval 동안의 평균 CPU를 구한다.
+
+    detail을 주면 이름이 맞는 프로세스만 명령줄과 사용량을 읽어 빨라진다.
+    """
     procs: dict[int, Proc] = {}
     handles: dict[int, tuple[psutil.Process, float]] = {}
+    parents = _parent_pids()
     for p in psutil.process_iter():
         try:
             with p.oneshot():
-                pid, ppid, started, name = p.pid, p.ppid(), p.create_time(), p.name()
+                pid, started, name = p.pid, p.create_time(), p.name()
+                ppid = parents[pid] if pid in parents else p.ppid()
+                if detail is not None and not detail(name):
+                    procs[pid] = Proc(pid, ppid, started, name, None, None, None)
+                    continue
                 try:
                     cmdline = p.cmdline()
                 except (psutil.Error, OSError):
@@ -143,3 +160,11 @@ def redact(cmdline: list[str] | None, limit: int = 200) -> str | None:
         out.append(_SECRET_VALUE.sub("***", arg))
     text = " ".join(out)
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def is_alive(pid: int, started: float) -> bool:
+    """같은 프로세스가 아직 살아 있는가. 재사용된 PID는 살아 있다고 보지 않는다."""
+    try:
+        return abs(psutil.Process(pid).create_time() - started) <= START_TOLERANCE
+    except (psutil.Error, OSError):
+        return False

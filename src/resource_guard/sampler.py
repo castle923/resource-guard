@@ -1,0 +1,188 @@
+"""PC에 하나만 도는 샘플러. 살아 있는 세션이 없으면 스스로 종료한다."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from . import gpu
+from .processes import Proc, is_alive, snapshot, tree
+from .scan import inspect_kernels
+from .store import Store
+
+INTERVAL = 30.0
+GRACE = 120.0
+SAMPLE_MIN_BYTES = 100 * 1024**2
+LEFTOVER_MIN_BYTES = 20 * 1024**2
+# 콘솔을 유지하는 Windows 보조 프로세스
+_HELPERS = {"conhost.exe", "openconsole.exe"}
+
+
+class Lock:
+    """프로세스가 비정상 종료해도 OS가 풀어 주는 파일 잠금."""
+
+    def __init__(self, path: Path):
+        self.file = open(path, "a+b")
+
+    def acquire(self, wait: float = 0.0) -> bool:
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                self.file.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except OSError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.25)
+
+    def close(self) -> None:
+        self.file.close()
+
+
+def is_running(data: Path) -> bool:
+    lock = Lock(data / "sampler.lock")
+    try:
+        return not lock.acquire()
+    finally:
+        lock.close()
+
+
+def spawn(data: Path, script: Path) -> None:
+    """훅과 분리해 실행한다. 입출력을 이어 두면 훅이 샘플러를 기다리며 멈춘다."""
+    exe = Path(sys.executable)
+    if os.name == "nt" and exe.with_name("pythonw.exe").exists():
+        exe = exe.with_name("pythonw.exe")
+    cmd = [str(exe), str(script), "--data", str(data), "sampler"]
+    options = dict(
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True, cwd=Path.home(),
+    )
+    if os.name != "nt":
+        subprocess.Popen(cmd, start_new_session=True, **options)
+        return
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        # 상위 Job이 끝날 때 함께 종료되지 않게 한다. 허용되지 않으면 일반 방식으로 띄운다.
+        subprocess.Popen(cmd, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+    except OSError:
+        subprocess.Popen(cmd, creationflags=flags, **options)
+
+
+def live_sessions(store: Store) -> list[tuple[str, int, float]]:
+    """살아 있는 세션. 종료 훅 없이 죽은 세션은 여기서 닫는다."""
+    live = []
+    for session in store.open_sessions():
+        if is_alive(session[1], session[2]):
+            live.append(session)
+        else:
+            store.end_session(session[0])
+    return live
+
+
+def session_processes(procs: dict[int, Proc], live) -> list[tuple]:
+    """세션이 띄운 프로세스. 세션이 겹치면 가장 가까운 세션의 것으로 본다."""
+    roots = {s[1]: s for s in live if s[1] in procs and procs[s[1]].started == s[2]}
+    own = set(tree(os.getpid(), procs))
+    nearest: dict[int, tuple[int, tuple]] = {}
+    for root, session in roots.items():
+        members = tree(root, procs)
+        for pid in members[1:]:
+            if pid in roots or pid in own or procs[pid].name.lower() in _HELPERS:
+                continue
+            if pid not in nearest or len(members) < nearest[pid][0]:
+                nearest[pid] = (len(members), session)
+    return [
+        (pid, procs[pid].started, procs[pid].name, claude_pid, claude_started, sid)
+        for pid, (_, (sid, claude_pid, claude_started)) in nearest.items()
+    ]
+
+
+def leftovers(store: Store, procs: dict[int, Proc], live) -> list[tuple[int, float]]:
+    """띄운 Claude Code가 끝났는데 남아 있는 프로세스."""
+    in_live = {p for _, root, _ in live for p in tree(root, procs)}
+    out, gone = [], []
+    for pid, started, claude_pid, claude_started in store.ledger():
+        if pid not in procs or procs[pid].started != started:
+            gone.append((pid, started))
+        elif pid not in in_live and not is_alive(claude_pid, claude_started):
+            out.append((pid, started))
+    store.forget_processes(gone)
+    return out
+
+
+def sample_once(store: Store, live) -> None:
+    procs = snapshot(0)
+    vram = gpu.process_memory()
+    now = time.time()
+    launched = session_processes(procs, live)
+    store.add_processes(launched)
+
+    kernels, _ = inspect_kernels(procs, vram, probe=False)
+    kernel_pids = {p for k in kernels for p in k["pids"]}
+    found = [
+        (k["pid"], k["started"], k["status"], k["private_bytes"])
+        for k in kernels
+        if k["status"] in ("orphan", "idle")
+    ]
+    for pid, started in leftovers(store, procs, live):
+        size = procs[pid].private
+        if pid not in kernel_pids and size is not None and size >= LEFTOVER_MIN_BYTES:
+            found.append((pid, started, "leftover", size))
+    store.set_findings(found, now)
+
+    watched = {row[0] for row in launched} | kernel_pids
+    store.add_samples(
+        (int(now), p.pid, p.started, p.private, p.cpu_seconds, None if vram is None else vram.get(p.pid, 0))
+        for p in procs.values()
+        if p.private is not None and (p.private >= SAMPLE_MIN_BYTES or p.pid in watched)
+    )
+
+
+def run(data: Path, interval: float = INTERVAL, grace: float = GRACE) -> int:
+    # 끝나가는 샘플러와 새 세션이 겹칠 수 있어 잠시 기다린 뒤 포기한다.
+    data.mkdir(parents=True, exist_ok=True)
+    lock = Lock(data / "sampler.lock")
+    if not lock.acquire(wait=10.0):
+        return 0
+    last_live = time.monotonic()
+    rounds = 0
+    with Store(data) as store:
+        while True:
+            begin = time.monotonic()
+            try:
+                live = live_sessions(store)
+                if live:
+                    last_live = begin
+                elif begin - last_live >= grace:
+                    return 0
+                sample_once(store, live)
+                if rounds % 120 == 0:
+                    store.prune()
+            except Exception:
+                _log(data)
+                if begin - last_live >= grace:
+                    return 1
+            rounds += 1
+            time.sleep(max(0.1, interval - (time.monotonic() - begin)))
+
+
+def _log(data: Path) -> None:
+    path = data / "sampler.log"
+    try:
+        mode = "w" if path.exists() and path.stat().st_size > 256 * 1024 else "a"
+        with open(path, mode, encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S\n") + traceback.format_exc() + "\n")
+    except OSError:
+        pass

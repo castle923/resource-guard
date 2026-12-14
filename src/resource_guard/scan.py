@@ -58,15 +58,14 @@ def usage(pid: int, procs: dict[int, Proc], vram: dict[int, int] | None) -> dict
     }
 
 
-def scan(interval: float = 1.0, probe: bool = True) -> dict:
-    procs = snapshot(interval)
-    vram = gpu.process_memory()
+def inspect_kernels(
+    procs: dict[int, Proc], vram: dict[int, int] | None, probe: bool
+) -> tuple[list[dict], bool]:
+    """모든 커널의 판정과 '모든 서버를 확인했는가'."""
     now = datetime.now(timezone.utc)
-    vm = psutil.virtual_memory()
-
     kernels = jupyter.find_kernels(procs)
     managed, complete = jupyter.server_kernels(procs) if kernels else ({}, True)
-    kernel_out = []
+    out = []
     for k in kernels:
         info = managed.get(k.kernel_id) if k.kernel_id else None
         has_parent = parent_of(procs[k.root], procs) is not None
@@ -87,7 +86,7 @@ def scan(interval: float = 1.0, probe: bool = True) -> dict:
             state = jupyter.probe_state(k.connection_file)
         else:
             state = "not_checked"
-        kernel_out.append(
+        out.append(
             {
                 "pid": k.root,
                 "started": procs[k.root].started,
@@ -100,8 +99,16 @@ def scan(interval: float = 1.0, probe: bool = True) -> dict:
                 **usage(k.root, procs, vram),
             }
         )
+    return out, complete
 
-    kernel_pids = {p for k in kernels for p in k.pids}
+
+def scan(interval: float = 1.0, probe: bool = True) -> dict:
+    procs = snapshot(interval)
+    vram = gpu.process_memory()
+    vm = psutil.virtual_memory()
+    kernel_out, complete = inspect_kernels(procs, vram, probe)
+
+    kernel_pids = {p for k in kernel_out for p in k["pids"]}
     table = []
     for p in procs.values():
         if p.pid == 0 or p.private is None:
@@ -144,7 +151,7 @@ def scan(interval: float = 1.0, probe: bool = True) -> dict:
             )
 
     return {
-        "at": now.isoformat(timespec="seconds"),
+        "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "system": {
             "cpu_percent": _system_cpu(procs),
             "memory_used_bytes": vm.total - vm.available,

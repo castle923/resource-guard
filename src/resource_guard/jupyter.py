@@ -28,8 +28,12 @@ class Kernel:
     kernel_id: str | None
 
 
+def is_python(name: str) -> bool:
+    return bool(_PYTHON.match(name))
+
+
 def is_kernel(proc: Proc) -> bool:
-    if not proc.cmdline or not _PYTHON.match(proc.name):
+    if not proc.cmdline or not is_python(proc.name):
         return False
     args = proc.cmdline
     for i, arg in enumerate(args[1:], 1):
