@@ -14,12 +14,20 @@ sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 
 
+def emit(message: str, guide: str) -> None:
+    """화면에 직접 표시하고 Claude의 문맥에도 넣는다. Claude가 전하지 않아도 사용자가 볼 수 있다."""
+    print(json.dumps({
+        "systemMessage": message,
+        "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": f"{message}\n{guide}"},
+    }))
+
+
 def start(raw: bytes, data: Path) -> None:
     python = data / "venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     if not (data / "venv" / "ready").is_file() or not python.is_file():
-        print(
-            "[Resource Guard] 아직 준비되지 않아 감시하지 않습니다."
-            " 사용자에게 /resource-guard:setup 을 한 번 실행하라고 안내하세요."
+        emit(
+            "[Resource Guard] 아직 준비되지 않아 감시하지 않습니다. /resource-guard:setup 을 한 번 실행하세요.",
+            "첫 답변에서 이 내용을 사용자에게 한 줄로 알리세요.",
         )
         return
     done = subprocess.run(
@@ -29,7 +37,12 @@ def start(raw: bytes, data: Path) -> None:
     )
     if done.returncode:
         raise RuntimeError(done.stderr.decode("utf-8", "replace"))
-    sys.stdout.buffer.write(done.stdout.replace(b"\r\n", b"\n"))
+    message = done.stdout.decode("utf-8", "replace").strip()
+    if message:
+        emit(
+            message,
+            "첫 답변에서 이 내용을 사용자에게 한 줄로 알리세요. 꺼도 된다고 말하지 말고, 요청 없이 종료하지 마세요.",
+        )
 
 
 def end(raw: bytes, data: Path) -> None:

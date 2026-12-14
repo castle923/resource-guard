@@ -35,7 +35,7 @@ def claude_process() -> psutil.Process | None:
 
 
 def summarize(found: list[tuple[int, float, str, int | None]]) -> str:
-    """Claude에게 전달할 요약. 외부에서 정한 이름과 명령줄은 넣지 않는다."""
+    """시작할 때 알릴 한 줄. 외부에서 정한 이름과 명령줄은 넣지 않는다."""
     parts = []
     for kind, label in LABELS.items():
         items = [f for f in found if f[2] == kind]
@@ -46,11 +46,7 @@ def summarize(found: list[tuple[int, float, str, int | None]]) -> str:
         parts.append(f"{label} {len(items)}개 (PID {pids}, 메모리 {size:.0f}MB)")
     if not parts:
         return ""
-    return (
-        "[Resource Guard] " + " / ".join(parts)
-        + "\n사용자에게 한 줄로 알리고, 자세한 확인은 /resource-guard:check 로 안내하세요."
-        " 요청 없이 종료하지 마세요."
-    )
+    return "[Resource Guard] " + " / ".join(parts) + ". 자세한 확인: /resource-guard:check"
 
 
 def start(payload: dict, data: Path, script: Path) -> str:

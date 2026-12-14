@@ -70,7 +70,8 @@ def test_crashed_session_stops_sampler_and_reports_leftover(tmp_path, fake_claud
         worker = run_sampler(tmp_path)
         try:
             assert wait_until(lambda: any(r[0] == child for r in store.ledger()))
-            assert store.findings() == []  # 세션이 살아 있으면 남은 프로세스가 아니다
+            # 세션이 살아 있으면 남은 프로세스가 아니다. PC에 원래 있던 고아 커널은 상관없다.
+            assert all(kind != "leftover" for _, _, kind, _ in store.findings())
             time.sleep(4)
             assert worker.poll() is None  # 유예 시간이 지나도 세션이 있으면 계속 돈다
 
@@ -157,7 +158,7 @@ def test_history_ignores_previous_owner_of_pid(tmp_path):
 def test_summary_is_empty_or_short_and_has_no_names():
     assert summarize([]) == ""
     text = summarize([(i, 1.0, "orphan", 1024**2) for i in range(9)] + [(50, 1.0, "leftover", None)])
-    assert len(text.splitlines()) <= 3
+    assert len(text.splitlines()) == 1
     assert "고아 커널 9개" in text and "외" in text
 
 
@@ -170,7 +171,9 @@ def hook(mode, data, payload):
 
 def test_hook_never_fails(tmp_path):
     r = hook("start", tmp_path / "none", b"{}")
-    assert r.returncode == 0 and "/resource-guard:setup" in r.stdout.decode("utf-8")
+    out = json.loads(r.stdout)
+    assert r.returncode == 0 and "/resource-guard:setup" in out["systemMessage"]
+    assert out["systemMessage"] in out["hookSpecificOutput"]["additionalContext"]
     with Store(tmp_path):
         pass
     r = hook("end", tmp_path, b"not json")
