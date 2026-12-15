@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import re
+import sys
 import time
+from pathlib import Path
 from typing import Callable
 
 from .processes import Proc, parent_of, total, tree
@@ -28,6 +30,9 @@ TERMINALS = {
     "wezterm-gui.exe", "alacritty.exe", "tabby.exe", "hyper.exe",
     "gnome-terminal-server", "konsole", "xterm", "tmux: server", "sshd",
 }
+# WSL이나 원격으로 연 VS Code 계열의 서버. 그 자체는 node지만 편집기의 일부다.
+_IDE_SERVER = re.compile(r"/\.(vscode|cursor|windsurf)[\w-]*-server")
+_WRAPPER = re.compile(r"(?i)^(/c|-[a-z]*c)$")  # cmd /c, bash -c, bash -lc
 IDLE_CPU_PERCENT = 0.5
 STRAY_MINUTES = 30
 STRAY_MIN_BYTES = 20 * 1024**2
@@ -35,6 +40,43 @@ IDLE_MINUTES = 60
 IDLE_MIN_BYTES = 100 * 1024**2
 
 History = Callable[[int, float, float], list[tuple[float, float | None]]]
+
+
+def is_ide_server(proc: Proc) -> bool:
+    return any(_IDE_SERVER.search(arg) for arg in (proc.cmdline or [])[:2])
+
+
+def is_runtime(proc: Proc) -> bool:
+    """Linux에서는 스크립트로 실행하면 이름이 uvicorn처럼 바뀌므로 명령줄의 실행 파일도 본다."""
+    program = re.split(r"[\\/]", proc.cmdline[0])[-1] if proc.cmdline else ""
+    return not is_ide_server(proc) and bool(RUNTIME.match(proc.name) or RUNTIME.match(program))
+
+
+def service_pids(procs: dict[int, Proc]) -> set[int]:
+    """systemd 서비스로 도는 node, python. 부모가 systemd인 것이 정상이다."""
+    if not sys.platform.startswith("linux"):
+        return set()
+    out = set()
+    for proc in procs.values():
+        if is_runtime(proc):
+            try:
+                if Path(f"/proc/{proc.pid}/cgroup").read_text().strip().endswith(".service"):
+                    out.add(proc.pid)
+            except OSError:
+                pass
+    return out
+
+
+def _opened_by_user(shells: list[Proc], host: Proc | None, procs: dict[int, Proc]) -> str | None:
+    """사람이 연 셸이면 그 터미널의 이름."""
+    if not shells or any(_WRAPPER.match(arg) for arg in (shells[-1].cmdline or [])[1:]):
+        return None
+    if host is None:  # Windows Terminal에서 연 WSL 셸은 Relay 바로 아래에 있다
+        relay = procs.get(shells[-1].ppid)
+        return "WSL 터미널" if relay and relay.name.startswith("Relay(") else None
+    if is_ide_server(host):
+        return "VS Code 터미널" if "--type=ptyHost" in host.cmdline else None
+    return host.name if host.name.lower() in TERMINALS else None
 
 
 def _ancestors(proc: Proc, procs: dict[int, Proc]):
@@ -80,10 +122,10 @@ def find(
     now = time.time() if now is None else now
     out = []
     for proc in procs.values():
-        if not RUNTIME.match(proc.name) or proc.pid in skip:
+        if not is_runtime(proc) or proc.pid in skip:
             continue
         ancestors = list(_ancestors(proc, procs))
-        if any(RUNTIME.match(a.name) for a in ancestors):
+        if any(is_runtime(a) for a in ancestors):
             continue  # 위쪽 node, python과 함께 다룬다
         members = tree(proc.pid, procs)
         if skip & set(members):
@@ -102,10 +144,11 @@ def find(
                     break
                 shells.append(a)
             host = ancestors[len(shells)] if len(shells) < len(ancestors) else None
-            if not shells or host is None or host.name.lower() not in TERMINALS:
+            terminal = _opened_by_user(shells, host, procs)
+            if terminal is None:
                 continue
             kind, minutes, min_bytes = "runtime_idle", IDLE_MINUTES, IDLE_MIN_BYTES
-            why = f"터미널에서 띄움({host.name} → {shells[-1].name})"
+            why = f"터미널에서 띄움({terminal} → {shells[-1].name})"
         if age < minutes or size < min_bytes:
             continue
         idle, basis = _idle(members, proc, procs, minutes, now, history)

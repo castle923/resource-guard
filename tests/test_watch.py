@@ -10,7 +10,7 @@ import psutil
 import pytest
 
 from resource_guard import sampler
-from resource_guard.processes import Proc, link_children
+from resource_guard.processes import Proc, link_children, start_time
 from resource_guard.session import summarize
 from resource_guard.store import Store
 
@@ -66,7 +66,7 @@ def fake_claude(tmp_path):
 def test_crashed_session_stops_sampler_and_reports_leftover(tmp_path, fake_claude):
     claude, child = fake_claude
     with Store(tmp_path) as store:
-        store.start_session("s", claude.pid, psutil.Process(claude.pid).create_time(), "x")
+        store.start_session("s", claude.pid, start_time(psutil.Process(claude.pid)), "x")
         worker = run_sampler(tmp_path)
         try:
             assert wait_until(lambda: any(r[0] == child for r in store.ledger()))
@@ -92,7 +92,7 @@ def test_crashed_session_stops_sampler_and_reports_leftover(tmp_path, fake_claud
 def test_only_one_sampler_runs(tmp_path, fake_claude):
     claude, _ = fake_claude
     with Store(tmp_path) as store:
-        store.start_session("s", claude.pid, psutil.Process(claude.pid).create_time(), "x")
+        store.start_session("s", claude.pid, start_time(psutil.Process(claude.pid)), "x")
     first = run_sampler(tmp_path)
     second = None
     try:

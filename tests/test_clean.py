@@ -12,7 +12,7 @@ import psutil
 import pytest
 
 from resource_guard import audit, cleaner, jupyter, scan
-from resource_guard.processes import Proc, link_children
+from resource_guard.processes import Proc, link_children, start_time
 from resource_guard.store import Store
 
 FIX = Path(__file__).resolve().parent / "fixtures"
@@ -176,7 +176,7 @@ def test_leftover_is_stopped_with_its_children(tmp_path, leftover):
     root, child = leftover
     assert find(tmp_path, root) is None  # 장부에 없으면 대상이 아니다
     with Store(tmp_path) as store:
-        rows = [(p, psutil.Process(p).create_time(), "python.exe", 999999, 1.0, "gone") for p in (root, child)]
+        rows = [(p, start_time(psutil.Process(p)), "python.exe", 999999, 1.0, "gone") for p in (root, child)]
         store.add_processes(rows)
     target = find(tmp_path, root)
     assert target["kind"] == "leftover" and child in {p for p, _ in target["members"]}
@@ -189,8 +189,8 @@ def test_process_of_live_session_is_not_a_target(tmp_path, leftover):
     root, _ = leftover
     me = psutil.Process(root)
     with Store(tmp_path) as store:
-        store.add_processes([(root, me.create_time(), "python.exe", root, me.create_time(), "live")])
-        store.start_session("live", root, me.create_time(), "x")
+        store.add_processes([(root, start_time(me), "python.exe", root, start_time(me), "live")])
+        store.start_session("live", root, start_time(me), "x")
     assert find(tmp_path, root) is None
 
 
@@ -212,7 +212,7 @@ def test_system_claude_and_self_are_protected():
         4: Proc(4, 0, 1.0, "System", None, 1, 1.0),
         50: Proc(50, 0, 1.0, "lsass.exe", None, 1, 1.0),
         51: Proc(51, 0, 1.0, "claude.exe", [], 1, 1.0),
-        me.pid: Proc(me.pid, me.ppid(), me.create_time(), me.name(), me.cmdline(), 1, 1.0),
+        me.pid: Proc(me.pid, me.ppid(), start_time(me), me.name(), me.cmdline(), 1, 1.0),
     }
     link_children(procs)
     shielded = cleaner.shielded_pids(procs, [])
@@ -324,7 +324,7 @@ def test_stray_runtime_is_listed_and_stopped(tmp_path, leftover, monkeypatch):
     target = find(tmp_path, root)
     assert target["kind"] == "runtime_stray" and child in {p for p, _ in target["members"]}
     assert find(tmp_path, child) is None
-    assert find(tmp_path, root, protect=["python.exe"])["blocked"] == "사용자가 보호한 프로세스"
+    assert find(tmp_path, root, protect=[target["name"]])["blocked"] == "사용자가 보호한 프로세스"
     (r,) = cleaner.clean(tmp_path, [target["code"]])
     assert r["ok"] and not psutil.pid_exists(root) and not psutil.pid_exists(child)
     assert actions(tmp_path)[-1][:2] == (root, "runtime_stray")

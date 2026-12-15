@@ -9,7 +9,7 @@ import psutil
 
 from . import sampler
 from .jupyter import is_python
-from .processes import is_alive, snapshot
+from .processes import is_alive, snapshot, start_time
 from .scan import inspect_kernels
 from .store import Store
 
@@ -57,7 +57,7 @@ def start(payload: dict, data: Path, script: Path) -> str:
         if claude is not None:
             store.start_session(
                 payload.get("session_id") or f"pid-{claude.pid}",
-                claude.pid, claude.create_time(), payload.get("cwd") or os.getcwd(),
+                claude.pid, start_time(claude), payload.get("cwd") or os.getcwd(),
             )
             sampler.spawn(data, script)
         # 압축 때는 이미 알린 내용이므로 반복하지 않는다.

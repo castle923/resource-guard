@@ -6,7 +6,7 @@ Claude Code로 작업하는 동안 CPU, 메모리, GPU 사용량을 지켜보고
 
 ## Claude Code 플러그인으로 쓰기
 
-Windows 11, Claude Code, 그리고 `python` 명령으로 실행되는 Python 3.10 이상이 필요합니다. 터미널에서 설치하면 이 PC의 모든 프로젝트에 적용됩니다.
+Windows 11 또는 WSL 2(Ubuntu), Claude Code, Python 3.10 이상이 필요합니다. Python은 `python` 명령(WSL은 `python3`도 가능)으로 실행되어야 합니다. 터미널에서 설치하면 이 PC의 모든 프로젝트에 적용됩니다.
 
 ```powershell
 claude plugin marketplace add castle923/resource-guard
@@ -28,6 +28,10 @@ claude plugin install resource-guard@castle923 --scope user
 - 모든 세션이 끝나면 약 2분 뒤 감시도 꺼집니다.
 
 업데이트는 `claude plugin marketplace update castle923` 다음에 `claude plugin update resource-guard@castle923`, 제거는 `claude plugin uninstall resource-guard@castle923`입니다. 업데이트는 Claude Code를 다시 시작하면 적용됩니다.
+
+### WSL에서 쓰기
+
+Windows와 WSL은 서로의 프로세스를 볼 수 없습니다. 둘 다 쓴다면 **WSL 안의 Claude Code에도 위와 똑같이 따로 설치**하고 `/resource-guard:setup`을 실행하세요. 기록도 각각 저장됩니다. `ensurepip` 오류가 나면 `sudo apt install python3-venv`가 필요합니다.
 
 ### 종료하지 않을 프로그램 정하기
 
@@ -89,6 +93,7 @@ python -m venv .venv
 | 사용량 점검 | 시스템과 프로세스별 CPU, 메모리, VRAM | 1 (완료) |
 | 버려진 프로세스 탐지 | 고아 커널, 유휴 커널, 유휴 프로세스 | 1 (완료) |
 | node·python 정리 후보 | 작업이 끝나고 남은 것, 터미널에서 띄워 오래 쉰 것 | 0.6.0 |
+| WSL 2 지원 | WSL 안의 프로세스를 따로 감시 | 0.7.0 |
 | 자동 감시 | 세션을 시작하면 켜지고 끝나면 꺼짐 | 2 (완료) |
 | 안전한 정리 | 승인한 대상만 종료 | 3 (완료) |
 | 누수 분석 | 증가 추세를 찾고 코드에서 원인을 분석 | 4 (완료) |
@@ -114,7 +119,7 @@ AI 모델을 내려받거나 학습시키지 않습니다. 측정 데이터는 P
 
 ## 예정 환경
 
-- Windows 11
+- Windows 11, WSL 2 (Ubuntu 24.04에서 시험)
 - Python 3.10 이상
 - Claude Code
 - NVIDIA GPU (선택)
@@ -124,6 +129,7 @@ AI 모델을 내려받거나 학습시키지 않습니다. 측정 데이터는 P
 ## 알려진 한계
 
 - **프로세스별 VRAM의 합계는 실제 사용량과 다를 수 있습니다.** 개발 PC(RTX 3070, WDDM)에서 1회 확인했을 때 Windows 카운터의 합계가 GPU 전체 사용량보다 약 36% 많았습니다. 증가 추세를 보는 데만 씁니다.
+- WSL에서는 GPU 전체 사용량만 보이고 프로세스별 VRAM은 알 수 없습니다. 그래서 VRAM 누수는 감지하지 못합니다.
 - 누수 의심은 프로그램을 시작하고 25~30분이 지나야 판정할 수 있습니다. 관찰 중 증가량이 100MB보다 작으면 알리지 않습니다.
 - 반복 검사는 Python 코드만 지원합니다. 다른 언어는 증가 추세만 알려 줍니다.
 - 천천히 채워지는 큰 캐시는 누수처럼 보일 수 있습니다.

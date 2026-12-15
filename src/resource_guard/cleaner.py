@@ -17,7 +17,7 @@ from pathlib import Path
 import psutil
 
 from . import gpu, jupyter, runtimes
-from .processes import Proc, redact, snapshot, total, tree
+from .processes import Proc, is_alive, redact, snapshot, start_time, total, tree
 from .sampler import HELPERS, LEFTOVER_MIN_BYTES, leftovers, live_sessions
 from .scan import inspect_kernels
 from .store import Store
@@ -56,7 +56,7 @@ def protected_reason(pid: int, procs: dict[int, Proc], shielded: set[int], prote
         return "사용 중인 세션이나 Resource Guard가 쓰는 프로세스"
     try:
         p = psutil.Process(pid)
-        if p.create_time() != proc.started:
+        if start_time(p) != proc.started:
             return "프로세스가 바뀜"
         if p.username() != psutil.Process().username():
             return "다른 사용자의 프로세스"
@@ -113,6 +113,7 @@ def candidates(store: Store, protect: list[str]) -> list[dict]:
         if pid not in kernel_pids:
             found.append((pid, "leftover", "not_checked", ["띄운 Claude Code 세션이 끝났는데 남아 있음"], None))
     skip = shielded | kernel_pids | {p for f in found for p in tree(f[0], procs)}
+    skip |= runtimes.service_pids(procs)
     for pid, kind, reasons in runtimes.find(procs, skip, _own_markers(store), store.cpu_points):
         found.append((pid, kind, "not_checked", reasons, None))
 
@@ -151,11 +152,17 @@ def _handles(members) -> list[psutil.Process]:
     for pid, started in members:
         try:
             p = psutil.Process(pid)
-            if p.create_time() == started:
+            if start_time(p) == started:
                 out.append(p)
         except psutil.Error:
             pass
     return out
+
+
+def _wait(handles: list[psutil.Process], members, timeout: float) -> list[psutil.Process]:
+    """아직 살아 있는 것. 부모가 거두지 않은 좀비는 끝난 것으로 본다."""
+    _, alive = psutil.wait_procs(handles, timeout=timeout)
+    return [p for p in alive if is_alive(p.pid, dict(members)[p.pid])]
 
 
 def _ask_kernel_to_stop(connection: str | None) -> bool:
@@ -185,7 +192,7 @@ def _stop(target: dict) -> tuple[str, str]:
         procs = snapshot(0, detail=jupyter.is_python)
         if not jupyter.delete_kernel(target["kernel_id"], procs):
             return "server", "서버가 요청을 받지 않아 종료하지 않음"
-        _, alive = psutil.wait_procs(handles, timeout=SHUTDOWN_WAIT)
+        alive = _wait(handles, target["members"], SHUTDOWN_WAIT)
         return "server", "아직 종료되지 않음" if alive else "종료함"
 
     method = "force"
@@ -193,7 +200,7 @@ def _stop(target: dict) -> tuple[str, str]:
         procs = snapshot(0, detail=jupyter.is_python)
         conn = next((k.connection_file for k in jupyter.find_kernels(procs) if k.root == target["pid"]), None)
         if _ask_kernel_to_stop(conn):
-            _, handles = psutil.wait_procs(handles, timeout=SHUTDOWN_WAIT)
+            handles = _wait(handles, target["members"], SHUTDOWN_WAIT)
             if not handles:
                 return "request", "종료함"
             method = "request+force"
@@ -205,7 +212,7 @@ def _stop(target: dict) -> tuple[str, str]:
             pass
         except (psutil.Error, OSError):
             denied = True
-    _, alive = psutil.wait_procs(handles, timeout=5)
+    alive = _wait(handles, target["members"], 5)
     if alive:
         return method, "권한이 없어 종료하지 못함" if denied else "아직 종료되지 않음"
     return method, "종료함"

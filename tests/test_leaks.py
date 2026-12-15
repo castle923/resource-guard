@@ -11,7 +11,7 @@ import psutil
 import pytest
 
 from resource_guard import leaks, sampler, session
-from resource_guard.processes import Proc
+from resource_guard.processes import Proc, start_time
 from resource_guard.store import Store
 from resource_guard.trend import analyze, block_minimums
 
@@ -94,7 +94,7 @@ def test_find_scope_and_kind(tmp_path):
 def test_sampler_keeps_suspects_between_checks(tmp_path):
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     try:
-        started = psutil.Process(p.pid).create_time()
+        started = start_time(psutil.Process(p.pid))
 
         with Store(tmp_path) as store, pytest.MonkeyPatch.context() as mp:
             hit = [{"pid": p.pid, "started": started, "kind": "leak"}]

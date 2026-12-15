@@ -25,6 +25,11 @@ def setup(data: Path, requirements: Path, create=venv.create, run=subprocess.run
         [str(python), "-m", "pip", "install", "--disable-pip-version-check", "-q", "-r", str(requirements)],
         check=True,
     )
+    if sys.platform != "win32":  # 스킬의 명령이 Windows 경로를 쓰므로 같은 경로로도 실행되게 한다
+        link = env / "Scripts" / "python.exe"
+        link.parent.mkdir(exist_ok=True)
+        if not link.is_symlink():
+            link.symlink_to("../bin/python")
     (env / "ready").write_text("ok")
     return existed
 

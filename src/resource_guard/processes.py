@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import os
 import re
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
 
 import psutil
 
 # 시작 시각 비교 허용 오차(초). 부모와 자식이 거의 동시에 생기는 경우를 위한 것이다.
 START_TOLERANCE = 0.05
+# Linux에서 부모가 끝난 프로세스를 넘겨받는 프로세스. WSL은 systemd 대신 Relay 등이 받는다.
+_REAPER = re.compile(r"^(systemd|init|init[-(].*|SessionLeader|Relay\(.*)$")
 
 
 @dataclass
@@ -24,6 +30,43 @@ class Proc:
     cpu_seconds: float | None
     cpu_percent: float | None = None  # 논리 코어 1개 = 100
     children: list[int] = field(default_factory=list)
+
+
+@lru_cache(maxsize=1)
+def _boot_time() -> float:
+    """이번 부팅에서 처음 본 부팅 시각. 시계를 맞추면 /proc의 값이 바뀌므로 파일에 고정한다."""
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        folder = Path.home() / ".cache" / "resource-guard"
+        path = folder / f"boot-{boot}"
+        if not path.exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            for old in folder.glob("boot-*"):
+                if boot not in old.name:
+                    old.unlink(missing_ok=True)
+            temp = folder / f"boot-{boot}.{os.getpid()}"
+            temp.write_text(repr(psutil.boot_time()))
+            try:
+                os.link(temp, path)  # 동시에 만들면 먼저 만든 값을 쓴다
+            except FileExistsError:
+                pass
+            finally:
+                temp.unlink()
+        return float(path.read_text())
+    except (OSError, ValueError):
+        return psutil.boot_time()
+
+
+def start_time(p: psutil.Process) -> float:
+    """시작 시각. 다른 프로세스가 기록한 값과 그대로 비교할 수 있다."""
+    if not sys.platform.startswith("linux"):
+        return p.create_time()
+    try:
+        stat = Path(f"/proc/{p.pid}/stat").read_bytes()
+    except (FileNotFoundError, ProcessLookupError):
+        raise psutil.NoSuchProcess(p.pid) from None
+    ticks = int(stat[stat.rindex(b")") + 2 :].split()[19])
+    return _boot_time() + ticks / os.sysconf("SC_CLK_TCK")
 
 
 def _private_bytes(p: psutil.Process) -> int | None:
@@ -63,7 +106,7 @@ def snapshot(interval: float = 1.0, detail: Callable[[str], bool] | None = None)
     for p in psutil.process_iter():
         try:
             with p.oneshot():
-                pid, started, name = p.pid, p.create_time(), p.name()
+                pid, started, name = p.pid, start_time(p), p.name()
                 ppid = parents[pid] if pid in parents else p.ppid()
                 if detail is not None and not detail(name):
                     procs[pid] = Proc(pid, ppid, started, name, None, None, None)
@@ -85,7 +128,7 @@ def snapshot(interval: float = 1.0, detail: Callable[[str], bool] | None = None)
             proc = procs[pid]
             # psutil은 종료된 프로세스의 값을 주지 않으며, 재사용된 PID는 시작 시각으로 거른다.
             try:
-                if proc.cpu_seconds is None or psutil.Process(pid).create_time() != proc.started:
+                if proc.cpu_seconds is None or start_time(psutil.Process(pid)) != proc.started:
                     continue
             except (psutil.Error, OSError):
                 continue
@@ -103,7 +146,7 @@ def parent_of(proc: Proc, procs: dict[int, Proc]) -> Proc | None:
     parent = procs.get(proc.ppid)
     if parent is None or parent.pid == proc.pid:
         return None
-    if parent.started > proc.started + START_TOLERANCE:
+    if parent.started > proc.started + START_TOLERANCE or _REAPER.match(parent.name):
         return None
     return parent
 
@@ -165,6 +208,9 @@ def redact(cmdline: list[str] | None, limit: int = 200) -> str | None:
 def is_alive(pid: int, started: float) -> bool:
     """같은 프로세스가 아직 살아 있는가. 재사용된 PID는 살아 있다고 보지 않는다."""
     try:
-        return abs(psutil.Process(pid).create_time() - started) <= START_TOLERANCE
+        p = psutil.Process(pid)
+        if os.name != "nt" and p.status() == psutil.STATUS_ZOMBIE:  # 끝났지만 부모가 거두지 않음
+            return False
+        return abs(start_time(p) - started) <= START_TOLERANCE
     except (psutil.Error, OSError):
         return False

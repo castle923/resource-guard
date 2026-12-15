@@ -71,3 +71,25 @@ def test_shell_without_a_terminal_is_not_a_user_terminal():
         (10, 2, "node.exe", NOW - 7200, 150 * MB, 1, 0.0),
     )
     assert kinds(procs) == {}
+
+
+def test_wsl_terminals_and_reparented_processes():
+    old = NOW - 7200
+    ide = "/home/u/.vscode-server/bin/x/node"
+    procs = make(
+        (1, 0, "systemd", 0, MB, 1, 0),
+        (2, 1, "Relay(3)", 0, MB, 0, 0, "/init"),
+        (3, 2, "bash", 0, MB, 0, 0.0, "-bash"),                         # Windows Terminal에서 연 셸
+        (10, 3, "node", old, 150 * MB, 1, 0.0),
+        (11, 2, "python3", old, 40 * MB, 1, 0.0),                       # 부모가 끝나 Relay가 넘겨받음
+        (12, 1, "uvicorn", old, 40 * MB, 1, 0.0, "/v/bin/python3", "/v/bin/uvicorn"),
+        (20, 2, "node", old, 150 * MB, 1, 0.0, ide, "server-main.js"),  # VS Code 서버
+        (21, 20, "node", old, 80 * MB, 1, 0.0, ide, "--type=ptyHost"),
+        (22, 21, "bash", old, MB, 0, 0.0),
+        (23, 22, "python3", old, 150 * MB, 1, 0.0),
+        (24, 20, "node", old, 80 * MB, 1, 0.0, ide, "--type=extensionHost"),
+        (25, 24, "python3", old, 150 * MB, 1, 0.0),                     # 확장이 띄움
+        (30, 2, "bash", old, MB, 0, 0.0, "bash", "-lc", "x"),           # 앱이 wsl.exe로 띄움
+        (31, 30, "node", old, 150 * MB, 1, 0.0),
+    )
+    assert kinds(procs) == {10: "runtime_idle", 11: "runtime_stray", 12: "runtime_stray", 23: "runtime_idle"}
