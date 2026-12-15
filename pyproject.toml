@@ -7,6 +7,7 @@ name = "resource-guard"
 version = "0.1.0"
 description = "CPU, 메모리, GPU 사용량과 고아 커널을 조회하는 읽기 전용 도구"
 requires-python = ">=3.10"
+license = { text = "MIT" }
 dependencies = ["psutil>=5.9", "nvidia-ml-py>=12"]
 
 [project.optional-dependencies]
