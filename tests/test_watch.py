@@ -209,3 +209,14 @@ def test_end_hook_is_fast_enough(tmp_path):
         hook("end", tmp_path, json.dumps({"session_id": "s"}).encode())
         assert time.perf_counter() - begin < 1.5  # Claude Code의 종료 훅 기본 제한
         assert store.open_sessions() == []
+
+
+def test_sampler_is_never_a_leftover(tmp_path):
+    sampler_cmd = ["pythonw.exe", "C:\\rg\\scripts\\rg.py", "--data", "C:\\data", "sampler"]
+    procs = {
+        1: Proc(1, 0, 10.0, "pythonw.exe", sampler_cmd, 1, 0.0),
+        2: Proc(2, 0, 10.0, "python.exe", ["python.exe", "server.py"], 1, 0.0),
+    }
+    with Store(tmp_path) as store:
+        store.add_processes([(pid, 10.0, p.name, 999999, 1.0, "gone") for pid, p in procs.items()])
+        assert sampler.leftovers(store, procs, []) == [(2, 10.0)]

@@ -150,6 +150,12 @@ def detached_processes(procs: dict[int, Proc], windows, known: set[tuple[int, fl
     return rows
 
 
+def is_sampler(proc: Proc) -> bool:
+    """샘플러 자신. venv의 pythonw는 실행용 부모와 실제 작업용 자식, 두 프로세스로 돈다."""
+    cmd = proc.cmdline or []
+    return cmd[-1:] == ["sampler"] and any(arg.endswith("rg.py") for arg in cmd)
+
+
 def leftovers(store: Store, procs: dict[int, Proc], live) -> list[tuple[int, float]]:
     """띄운 Claude Code가 끝났는데 남아 있는 프로세스. 부모도 남아 있으면 부모만 낸다."""
     in_live = {p for _, root, _ in live for p in tree(root, procs)}
@@ -157,7 +163,7 @@ def leftovers(store: Store, procs: dict[int, Proc], live) -> list[tuple[int, flo
     for pid, started, claude_pid, claude_started in store.ledger():
         if pid not in procs or procs[pid].started != started:
             gone.append((pid, started))
-        elif pid not in in_live and not is_alive(claude_pid, claude_started):
+        elif pid not in in_live and not is_sampler(procs[pid]) and not is_alive(claude_pid, claude_started):
             out.append((pid, started))
     store.forget_processes(gone)
     pids = {pid for pid, _ in out}
