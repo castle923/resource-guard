@@ -129,6 +129,27 @@ def test_nested_session_owns_its_processes():
     assert {(r[0], r[5]) for r in rows} == {(3, "inner"), (4, "outer")}
 
 
+def test_detached_process_joins_its_session_by_id():
+    procs = {
+        p.pid: p
+        for p in [
+            Proc(10, 999, 150.0, "python.exe", [], 1, 1.0),  # 부모가 끝남, 세션 ID 일치 → 세션의 것
+            Proc(11, 999, 150.0, "python.exe", [], 1, 1.0),  # 세션 ID 없음 (사용자가 띄움)
+            Proc(12, 999, 150.0, "python.exe", [], 1, 1.0),  # 기록에 없는 세션
+            Proc(13, 1, 150.0, "python.exe", [], 1, 1.0),  # 부모가 살아 있음
+            Proc(14, 999, 150.0, "python.exe", [], 1, 1.0),  # 이미 장부에 있음
+            Proc(15, 999, 90.0, "python.exe", [], 1, 1.0),  # 세션보다 먼저 시작 (PID 재사용 등)
+            Proc(1, 0, 1.0, "explorer.exe", [], 1, 1.0),
+        ]
+    }
+    link_children(procs)
+    ids = {10: "s1", 12: "other", 13: "s1", 14: "s1", 15: "s1"}
+    rows = sampler.detached_processes(procs, [("s1", 500, 100.0)], {(14, 150.0)}, session_of=ids.get)
+    assert rows == [(10, 150.0, "python.exe", 500, 100.0, "s1")]
+    # 한 번 본 프로세스는 다시 읽지 않는다
+    assert sampler.detached_processes(procs, [("s1", 500, 100.0)], {(14, 150.0)}, session_of=ids.get) == []
+
+
 def test_reused_claude_pid_is_not_a_session():
     procs = {1: Proc(1, 0, 99.0, "x", [], 1, 1.0), 2: Proc(2, 1, 100.0, "y", [], 1, 1.0)}
     link_children(procs)

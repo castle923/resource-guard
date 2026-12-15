@@ -108,6 +108,10 @@ class Store:
             "SELECT session_id, claude_pid, claude_started FROM sessions WHERE ended_at IS NULL"
         ).fetchall()
 
+    def all_sessions(self) -> list[tuple[str, int, float]]:
+        """끝난 세션도 포함한다."""
+        return self.db.execute("SELECT session_id, claude_pid, claude_started FROM sessions").fetchall()
+
     def add_processes(self, rows) -> None:
         """(pid, started, name, claude_pid, claude_started, session_id). 처음 기록을 유지한다."""
         with self.db:

@@ -110,6 +110,46 @@ def session_processes(procs: dict[int, Proc], live) -> list[tuple]:
     ]
 
 
+_checked: set[tuple[int, float]] = set()  # 환경을 이미 읽어 본 프로세스
+
+
+def _session_id_of(pid: int) -> str | None:
+    """Claude Code 도구가 띄운 프로세스에 붙는 세션 ID. 다른 환경 변수는 읽어 두지 않는다."""
+    import psutil
+
+    try:
+        return psutil.Process(pid).environ().get("CLAUDE_CODE_SESSION_ID")
+    except (psutil.Error, OSError):
+        return None
+
+
+def detached_processes(procs: dict[int, Proc], windows, known: set[tuple[int, float]], session_of=None) -> list[tuple]:
+    """부모가 먼저 끝나 세션 트리에서 떨어진 프로세스.
+
+    `(cmd &)`, `Start-Process`처럼 띄운 쪽이 바로 끝나면 트리로는 찾을 수 없다. 부모가 없는
+    프로세스만 환경 변수의 세션 ID를 읽어, 기록된 세션과 맞으면 그 세션의 것으로 본다.
+    """
+    session_of = session_of or _session_id_of
+    sessions = {sid: (cpid, cstarted) for sid, cpid, cstarted in windows}
+    if not sessions:
+        return []
+    earliest = min(cstarted for _, cstarted in sessions.values())
+    own = set(tree(os.getpid(), procs))
+    rows = []
+    for proc in procs.values():
+        key = (proc.pid, proc.started)
+        if key in known or key in _checked or proc.pid in own or proc.started < earliest:
+            continue
+        if proc.name.lower() in HELPERS or parent_of(proc, procs) is not None:
+            continue
+        _checked.add(key)  # 환경은 바뀌지 않으므로 한 번만 읽는다
+        sid = session_of(proc.pid)
+        if sid in sessions and proc.started >= sessions[sid][1]:
+            rows.append((proc.pid, proc.started, proc.name, *sessions[sid], sid))
+    _checked.intersection_update((p.pid, p.started) for p in procs.values())
+    return rows
+
+
 def leftovers(store: Store, procs: dict[int, Proc], live) -> list[tuple[int, float]]:
     """띄운 Claude Code가 끝났는데 남아 있는 프로세스. 부모도 남아 있으면 부모만 낸다."""
     in_live = {p for _, root, _ in live for p in tree(root, procs)}
@@ -139,6 +179,8 @@ def sample_once(store: Store, live, record: bool = True, check_leaks: bool = Fal
     vram = gpu.process_memory()
     now = time.time()
     launched = session_processes(procs, live)
+    known = {(row[0], row[1]) for row in launched} | {(pid, started) for pid, started, _, _ in store.ledger()}
+    launched += detached_processes(procs, store.all_sessions(), known)
     store.add_processes(launched)
 
     kernels, _ = inspect_kernels(procs, vram, probe=False)
