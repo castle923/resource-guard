@@ -312,3 +312,19 @@ def test_quiet_for():
 def test_error_bound_matches_design():
     assert [round(audit.error_bound(n, 0)) for n in (50, 100, 300)] == [6, 3, 1]
     assert audit.error_bound(0, 0) is None and audit.error_bound(10, 1) is None
+
+
+def test_stray_runtime_is_listed_and_stopped(tmp_path, leftover, monkeypatch):
+    from resource_guard import runtimes
+
+    root, child = leftover
+    assert find(tmp_path, root) is None  # 시작한 지 30분이 안 됨
+    monkeypatch.setattr(runtimes, "STRAY_MINUTES", 0)
+    monkeypatch.setattr(runtimes, "IDLE_CPU_PERCENT", 50)  # 시작할 때 쓴 CPU는 보지 않는다
+    target = find(tmp_path, root)
+    assert target["kind"] == "runtime_stray" and child in {p for p, _ in target["members"]}
+    assert find(tmp_path, child) is None
+    assert find(tmp_path, root, protect=["python.exe"])["blocked"] == "사용자가 보호한 프로세스"
+    (r,) = cleaner.clean(tmp_path, [target["code"]])
+    assert r["ok"] and not psutil.pid_exists(root) and not psutil.pid_exists(child)
+    assert actions(tmp_path)[-1][:2] == (root, "runtime_stray")

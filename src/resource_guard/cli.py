@@ -99,7 +99,10 @@ def history(data: Path, pid: int, minutes: float) -> str:
     return "\n".join(out)
 
 
-KIND = {"orphan": "고아 커널", "idle": "유휴 커널", "leftover": "남은 프로세스"}
+KIND = {
+    "orphan": "고아 커널", "idle": "유휴 커널", "leftover": "남은 프로세스",
+    "runtime_stray": "작업이 끝나고 남은 node/python", "runtime_idle": "오래 쉰 node/python",
+}
 
 
 def render_candidates(items: list[dict]) -> str:
@@ -110,7 +113,7 @@ def render_candidates(items: list[dict]) -> str:
         vram = f"  |  VRAM {size(c['vram_bytes'])}(참고용)" if c["vram_bytes"] else ""
         out.append(f"{i}. {KIND[c['kind']]}  PID {c['pid']}  {c['name']}  |  메모리 {size(c['private_bytes'])}{vram}")
         out.append(f"   코드: {c['code']}" if not c["blocked"] else f"   보호됨: {c['blocked']}")
-        if c["kind"] != "leftover":
+        if c["kind"] in ("orphan", "idle"):
             out.append(f"   상태: {EXECUTION.get(c['execution'], '알 수 없음')}")
         out.append(f"   이유: {', '.join(c['reasons'])}")
         out.append(f"   함께 종료되는 프로세스: {len(c['members']) - 1}개")
@@ -118,7 +121,7 @@ def render_candidates(items: list[dict]) -> str:
             out.append(f"   주의: Jupyter 커널 {c['kernels_inside']}개가 포함됨")
         out.append(f"   명령: {c['command'] or '알 수 없음'}")
     out.append("주의: 종료는 되돌릴 수 없고, 커널의 저장하지 않은 변수는 사라집니다.")
-    out.append("남은 프로세스는 요청 없이 바로 종료되므로 저장하지 않은 작업이 사라질 수 있습니다.")
+    out.append("커널이 아닌 프로세스는 요청 없이 바로 종료되므로 저장하지 않은 작업이 사라질 수 있습니다.")
     return "\n".join(out)
 
 

@@ -1,6 +1,7 @@
 """승인된 대상만 종료한다.
 
-종료할 수 있는 것은 지금 고아 커널, 유휴 커널, 남은 프로세스로 판정된 것뿐이다.
+종료할 수 있는 것은 지금 고아 커널, 유휴 커널, 남은 프로세스, 쉬고 있는 node·python으로
+판정된 것뿐이다.
 임의의 PID는 받지 않는다. 승인 코드는 대상의 상태로 만들기 때문에, 보여 준 뒤에
 프로세스 구성이나 실행 상태가 달라지면 코드가 맞지 않아 종료하지 않는다.
 """
@@ -15,7 +16,7 @@ from pathlib import Path
 
 import psutil
 
-from . import gpu, jupyter
+from . import gpu, jupyter, runtimes
 from .processes import Proc, redact, snapshot, total, tree
 from .sampler import HELPERS, LEFTOVER_MIN_BYTES, leftovers, live_sessions
 from .scan import inspect_kernels
@@ -83,6 +84,13 @@ def shielded_pids(procs: dict[int, Proc], live) -> set[int]:
     return out
 
 
+def _own_markers(store: Store) -> list[str]:
+    """Resource Guard 자신의 프로세스를 알아보는 경로."""
+    root = Path(__file__).resolve().parents[2] / "scripts"  # rg.py가 있는 곳
+    data = Path(store.db.execute("PRAGMA database_list").fetchone()[2]).parent
+    return [str(p).lower().replace("\\", "/") for p in (root, data)]
+
+
 def _code(kind: str, root: int, members: list[int], state: str, procs: dict[int, Proc]) -> str:
     parts = [kind, state, *(f"{pid}:{procs[pid].started!r}" for pid in sorted(members))]
     return f"{root}-{hashlib.sha256('|'.join(parts).encode()).hexdigest()[:10]}"
@@ -90,7 +98,7 @@ def _code(kind: str, root: int, members: list[int], state: str, procs: dict[int,
 
 def candidates(store: Store, protect: list[str]) -> list[dict]:
     """지금 정리할 수 있는 대상. blocked가 있으면 종료할 수 없다."""
-    procs = snapshot(0)
+    procs = snapshot(1.0)  # 쉬고 있는지 보려면 지금 CPU가 필요하다
     vram = gpu.process_memory()
     live = live_sessions(store)
     shielded = shielded_pids(procs, live)
@@ -104,6 +112,9 @@ def candidates(store: Store, protect: list[str]) -> list[dict]:
     for pid, _ in leftovers(store, procs, live):
         if pid not in kernel_pids:
             found.append((pid, "leftover", "not_checked", ["띄운 Claude Code 세션이 끝났는데 남아 있음"], None))
+    skip = shielded | kernel_pids | {p for f in found for p in tree(f[0], procs)}
+    for pid, kind, reasons in runtimes.find(procs, skip, _own_markers(store), store.cpu_points):
+        found.append((pid, kind, "not_checked", reasons, None))
 
     out = []
     for root, kind, state, reasons, kernel_id in found:

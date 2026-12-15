@@ -150,6 +150,13 @@ class Store:
             (pid, started, since),
         ).fetchall()
 
+    def cpu_points(self, pid: int, started: float, since: float) -> list[tuple]:
+        """(시각, 누적 CPU 초)."""
+        return self.db.execute(
+            "SELECT at, cpu_seconds FROM samples WHERE pid = ? AND started = ? AND at >= ? ORDER BY at",
+            (pid, started, since),
+        ).fetchall()
+
     def samples_of(self, pid: int, since: float) -> list[dict]:
         rows = self.db.execute(
             "SELECT at, cpu_seconds FROM samples WHERE pid = ? AND at >= ?"
